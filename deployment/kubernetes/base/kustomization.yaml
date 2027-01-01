@@ -1,0 +1,18 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - champion.yaml
+  - shadow.yaml
+  - worker.yaml
+  - autoscaling.yaml
+  - network.yaml
+configMapGenerator:
+  - name: fraud-region
+    literals:
+      - FRAUD_REGION=unset
+  - name: fraud-stream
+    literals:
+      - FRAUD_INPUT_TOPIC=fraud.transactions.v1
+      - FRAUD_DECISIONS_TOPIC=fraud.decisions.v1
+      - FRAUD_DLQ_TOPIC=fraud.dead-letter.v1
+      - FRAUD_CONSUMER_GROUP=fraud-stream-v1
