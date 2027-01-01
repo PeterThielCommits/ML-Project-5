@@ -33,7 +33,7 @@ Review `artifacts/evaluation.json` for the full report. `artifacts/champion/` co
 
 ## Measured synthetic run
 
-The reference run used seed 42 and 12,000 events on Python 3.12.14, NumPy 2.6.0, scikit-learn 1.10.0, and XGBoost CPU 3.5.0. Fit, calibration, threshold and test periods contained 7,107, 1,111, 1,102 and 2,400 usable observations. The earlier periods excluded 93, 89 and 98 delayed labels respectively. The test period contains 151 positives.
+The reference run used seed 42 and 12,000 events on Python 3.12.14, NumPy 2.6.0, scikit-learn 1.10.0, and XGBoost CPU 3.5.0. Fit, calibration, threshold and test periods contained 7,107, 1,111, 1,102 and 2,400 usable observations. The earlier periods excluded 93, 89 and 98 delayed labels respectively. The test period contains 151 positives. [Machine-readable result](../results/synthetic-reference.json)
 
 | Model | Test AP | ROC AUC | Brier | Review rate | Precision | Recall | Cost per 1,000 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
