@@ -1,5 +1,6 @@
 """Best-effort, bounded fan-out of feature vectors to a separate shadow deployment."""
 
+import asyncio
 from dataclasses import dataclass
 from queue import Empty, Full, Queue
 from threading import Event, Thread
@@ -47,7 +48,9 @@ class ShadowQueue:
         max_age_seconds: float = 0.5,
     ) -> None:
         self.url = url
-        self.headers = {"Authorization": f"Bearer {token}"} if token else {}
+        self.headers = {"Accept-Encoding": "identity"}
+        if token:
+            self.headers["Authorization"] = f"Bearer {token}"
         self.metrics = metrics
         self.pending: Queue[ShadowJob] = Queue(maxsize=max_pending)
         self.timeout_seconds = timeout_seconds
@@ -63,34 +66,45 @@ class ShadowQueue:
             self.metrics.shadow_attempts.labels("dropped").inc()
 
     def _work(self) -> None:
-        with httpx.Client(
-            timeout=self.timeout_seconds, headers=self.headers, trust_env=False
+        asyncio.run(self._process_queue())
+
+    async def _process_queue(self) -> None:
+        async with httpx.AsyncClient(
+            timeout=self.timeout_seconds,
+            headers=self.headers,
+            trust_env=False,
         ) as client:
             while not self.stopped.is_set():
                 try:
                     job = self.pending.get(timeout=0.1)
                 except Empty:
                     continue
-                if monotonic() - job.enqueued_at > self.max_age_seconds:
+                remaining = self.max_age_seconds - (monotonic() - job.enqueued_at)
+                if remaining <= 0:
                     self.metrics.shadow_attempts.labels("dropped").inc()
                 else:
-                    self._compare(client, job)
+                    await self._compare(client, job, min(remaining, self.timeout_seconds))
 
-    def _compare(self, client: httpx.Client, job: ShadowJob) -> None:
+    async def _compare(self, client: httpx.AsyncClient, job: ShadowJob, deadline: float) -> None:
         try:
-            with client.stream(
-                "POST",
-                self.url,
-                json=ShadowRequest(features=job.features).model_dump(mode="json"),
-            ) as response:
+            async with (
+                asyncio.timeout(deadline),
+                client.stream(
+                    "POST",
+                    self.url,
+                    json=ShadowRequest(features=job.features).model_dump(mode="json"),
+                ) as response,
+            ):
                 response.raise_for_status()
+                if response.headers.get("content-encoding", "identity").lower() != "identity":
+                    raise ValueError("Unexpected shadow response encoding")
                 body = bytearray()
-                for chunk in response.iter_bytes(chunk_size=1024):
-                    body.extend(chunk)
-                    if len(body) > 4096:
+                async for chunk in response.aiter_raw():
+                    if len(body) + len(chunk) > 4096:
                         raise ValueError("Shadow response exceeded size limit")
+                    body.extend(chunk)
                 candidate = ShadowResult.model_validate_json(body)
-        except (httpx.HTTPError, ValueError):
+        except (httpx.HTTPError, TimeoutError, ValueError):
             self.metrics.shadow_attempts.labels("error").inc()
             return
         versions = (job.champion.model_version, candidate.model_version)

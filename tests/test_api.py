@@ -15,7 +15,9 @@ from fraud_detection.model import HistogramReference, ModelBundle
 class FixedModel:
     version = "test-1"
     threshold = 0.5
-    drift_reference = {name: HistogramReference((0.5,), (0.5, 0.5)) for name in FEATURE_NAMES}
+    drift_reference = {
+        name: HistogramReference(edges=(0.5,), proportions=(0.5, 0.5)) for name in FEATURE_NAMES
+    }
 
     def predict_proba(self, features: Features) -> float:
         return 0.9 if features.cross_border else 0.1
@@ -149,3 +151,24 @@ def test_drift_rolling_window_replaces_old_observations():
     assert metrics.registry.get_sample_value("fraud_drift_psi", labels) == 0
     monitor.observe(high)
     assert metrics.registry.get_sample_value("fraud_drift_psi", labels) > 0.25
+
+
+def test_retry_keeps_original_decision_across_rollout_and_staleness(monkeypatch):
+    import fraud_detection.api as api
+
+    class NewModel(FixedModel):
+        version = "new-model"
+
+        def predict_proba(self, features: Features) -> float:
+            return 0.99
+
+    store = MemoryFeatureStore()
+    config = Settings("champion", Path("unused"))
+    event = payment()
+    with TestClient(create_app(config, store=store, model=MODEL)) as client:
+        original = client.post("/v1/score", json=event).json()
+        assert original["action"] == "allow"
+    monkeypatch.setattr(api, "time_ns", lambda: (event["occurred_at_ms"] + 86_400_001) * 1_000_000)
+    with TestClient(create_app(config, store=store, model=cast(ModelBundle, NewModel()))) as client:
+        assert client.post("/v1/score", json=event).json() == {**original, "duplicate": True}
+        assert client.post("/v1/score", json={**event, "cross_border": True}).status_code == 409

@@ -5,9 +5,10 @@ from uuid import uuid4
 
 import pytest
 
-from fraud_detection.contracts import Transaction
+from fraud_detection.contracts import Decision, Transaction
 from fraud_detection.features import (
     EventConflict,
+    FeatureObservation,
     LateEvent,
     MemoryFeatureStore,
     RedisFeatureStore,
@@ -163,3 +164,33 @@ def test_invalid_retention_and_capacity_are_rejected(options):
 def test_invalid_redis_timeout_is_rejected():
     with pytest.raises(ValueError):
         RedisFeatureStore("redis://localhost", timeout_seconds=0)
+
+
+def test_first_decision_is_immutable_with_concurrent_writers(make_store, make_event):
+    store = make_store()
+    event = make_event(1, 1_000)
+    assert isinstance(store.begin_scoring(event, ingest=True), FeatureObservation)
+
+    def decide(rank):
+        return store.commit_decision(
+            event,
+            Decision(
+                transaction_id=event.transaction_id,
+                region=event.region,
+                score=rank / 10,
+                action="allow",
+                reason="model",
+                model_version=f"version-{rank}",
+            ),
+        )
+
+    with ThreadPoolExecutor(max_workers=6) as workers:
+        decisions = list(workers.map(decide, range(6)))
+    originals = [decision for decision in decisions if not decision.duplicate]
+    assert len(originals) == 1
+    canonical = originals[0].model_copy(update={"duplicate": True})
+    assert all(decision == canonical for decision in decisions if decision.duplicate)
+    assert store.begin_scoring(event, ingest=False) == canonical
+    assert store.begin_scoring(event, ingest=True) == canonical
+    with pytest.raises(EventConflict):
+        store.begin_scoring(make_event(1, 1_000, amount=101), ingest=False)

@@ -28,6 +28,8 @@ spec:
           env:
             - name: FRAUD_ROLE
               value: shadow
+            - name: FRAUD_REQUIRE_AUTH
+              value: "1"
             - name: FRAUD_MODEL_DIR
               value: /artifacts/candidate
             - name: FRAUD_SHADOW_TOKEN

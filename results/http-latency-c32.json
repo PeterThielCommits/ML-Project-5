@@ -1,0 +1,21 @@
+{
+  "concurrency": 32,
+  "elapsed_seconds": 20.002,
+  "latency_ms": {
+    "mean": 204.01,
+    "p50": 120.048,
+    "p95": 631.473,
+    "p99": 1013.95
+  },
+  "logical_cpus_visible_to_client": 3,
+  "machine": "x86_64",
+  "mode": "closed loop, one in-flight request per account",
+  "outcomes": {
+    "scored": 3000
+  },
+  "platform": "Linux",
+  "region": "kz",
+  "requests": 3000,
+  "scored_per_second": 150.0,
+  "warmup_requests_per_account": 12
+}

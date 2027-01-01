@@ -30,7 +30,7 @@ jobs:
         run: |
           uv run --no-sync ruff check .
           uv run --no-sync ruff format --check .
-          uv run --no-sync pytest --cov=fraud_detection --cov-report=term-missing
+          uv run --no-sync pytest --cov=fraud_detection --cov-report=term-missing --cov-fail-under=80
       - name: Build the Python package
         run: uv build
       - name: Check runtime and training dependencies against OSV
@@ -54,7 +54,7 @@ jobs:
       - name: Verify Compose and the local alert rules
         run: |
           docker compose config --quiet
-          docker compose run --rm --no-deps --entrypoint /bin/promtool prometheus check rules /etc/prometheus/fraud-alerts.yml
+          docker compose run --rm --no-deps --build --entrypoint /bin/promtool prometheus check rules /etc/prometheus/fraud-alerts.yml
       - name: Start the complete stack
         run: docker compose up -d --build
       - name: Verify scoring, stream and shadow end to end

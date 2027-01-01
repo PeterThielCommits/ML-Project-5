@@ -7,7 +7,7 @@ import signal
 from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Event
-from time import time
+from time import monotonic, time
 
 import httpx
 from confluent_kafka import Consumer, KafkaError, KafkaException, Message, Producer
@@ -130,19 +130,27 @@ class StreamProcessor:
         if message.key() != event.account_id.encode():
             return self._dead_letter(message, "wrong_partition_key")
         try:
-            response = self.client.post(self.settings.scorer_url, content=raw)
-            if response.status_code in (409, 422):
-                return self._dead_letter(message, "rejected_by_scorer")
-            response.raise_for_status()
-            decision = Decision.model_validate_json(response.content)
+            deadline = monotonic() + 1.5
+            with self.client.stream("POST", self.settings.scorer_url, content=raw) as response:
+                if response.status_code in (409, 422):
+                    return self._dead_letter(message, "rejected_by_scorer")
+                response.raise_for_status()
+                if response.headers.get("content-encoding", "identity").lower() != "identity":
+                    raise RetryableScoringError("Unexpected scoring response encoding")
+                body = bytearray()
+                for chunk in response.iter_raw():
+                    if len(body) + len(chunk) > MAX_EVENT_BYTES or monotonic() > deadline:
+                        raise RetryableScoringError("Scoring response exceeded size or time limit")
+                    body.extend(chunk)
+                decision = Decision.model_validate_json(body)
         except (httpx.HTTPError, ValidationError) as error:
             raise RetryableScoringError("Scoring request failed") from error
         if decision.transaction_id != event.transaction_id or decision.region != event.region:
             raise RetryableScoringError("Scorer returned a different transaction identity")
         self._publish(
             self.settings.decisions_topic,
-            event.transaction_id.encode(),
-            decision.model_dump_json().encode(),
+            f"{event.region}:{event.account_id}:{event.transaction_id}".encode(),
+            decision.model_dump_json(exclude={"duplicate"}).encode(),
         )
         self.metrics.event_age.observe(max(0, time() - event.occurred_at_ms / 1000))
         return "decision"
@@ -181,7 +189,7 @@ def consume(stop: Event, settings: StreamSettings, metrics: StreamMetrics) -> No
             "allow.auto.create.topics": False,
         }
     )
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", "Accept-Encoding": "identity"}
     if settings.token:
         headers["Authorization"] = f"Bearer {settings.token}"
     try:
