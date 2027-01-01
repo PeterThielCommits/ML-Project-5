@@ -1,0 +1,120 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fraud-champion
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fraud-champion
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fraud-champion
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: fraud-champion
+      containers:
+        - name: champion
+          image: fraud-detection-champion
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: fraud-region
+          env:
+            - name: FRAUD_ROLE
+              value: champion
+            - name: FRAUD_REQUIRE_AUTH
+              value: "1"
+            - name: FRAUD_MODEL_DIR
+              value: /artifacts/champion
+            - name: FRAUD_REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: fraud-feature-store
+                  key: url
+            - name: FRAUD_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: fraud-api-auth
+                  key: score-token
+            - name: FRAUD_SHADOW_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: fraud-shadow-auth
+                  key: shadow-token
+            - name: FRAUD_SHADOW_URL
+              value: http://fraud-shadow:8000/internal/shadow
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 250m
+              memory: 192Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          volumeMounts:
+            - name: scratch
+              mountPath: /tmp
+      volumes:
+        - name: scratch
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fraud-champion
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: fraud-champion
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: fraud-champion
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fraud-champion

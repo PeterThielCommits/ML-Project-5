@@ -1,0 +1,87 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fraud-shadow
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fraud-shadow
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fraud-shadow
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: shadow
+          image: fraud-detection-shadow
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            - name: FRAUD_ROLE
+              value: shadow
+            - name: FRAUD_REQUIRE_AUTH
+              value: "1"
+            - name: FRAUD_MODEL_DIR
+              value: /artifacts/candidate
+            - name: FRAUD_SHADOW_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: fraud-shadow-auth
+                  key: shadow-token
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 768Mi
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          volumeMounts:
+            - name: scratch
+              mountPath: /tmp
+      volumes:
+        - name: scratch
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fraud-shadow
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: fraud-shadow
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http

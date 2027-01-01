@@ -1,0 +1,28 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: fraud-apac
+resources:
+  - ../base
+  - namespace.yaml
+images:
+  - name: fraud-detection-champion
+    newName: registry.example.com/fraud/champion
+    newTag: replace-with-release
+  - name: fraud-detection-shadow
+    newName: registry.example.com/fraud/shadow
+    newTag: replace-with-release
+  - name: fraud-detection-worker
+    newName: registry.example.com/fraud/worker
+    newTag: replace-with-release
+configMapGenerator:
+  - name: fraud-region
+    behavior: replace
+    literals:
+      - FRAUD_REGION=apac
+  - name: fraud-stream
+    behavior: replace
+    literals:
+      - FRAUD_INPUT_TOPIC=fraud.transactions.apac.v1
+      - FRAUD_DECISIONS_TOPIC=fraud.decisions.apac.v1
+      - FRAUD_DLQ_TOPIC=fraud.dead-letter.apac.v1
+      - FRAUD_CONSUMER_GROUP=fraud-stream-apac-v1

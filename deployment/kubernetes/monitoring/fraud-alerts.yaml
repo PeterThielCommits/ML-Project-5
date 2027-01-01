@@ -1,0 +1,52 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: fraud-serving
+spec:
+  groups:
+    - name: fraud-serving
+      rules:
+        - alert: FraudScoreLatencyHigh
+          expr: >-
+            histogram_quantile(0.95,
+            sum by (le, namespace) (rate(fraud_http_request_duration_seconds_bucket{route="score"}[5m]))) > 0.05
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: Fraud score p95 latency exceeds 50 ms
+        - alert: FraudFeatureDrift
+          expr: >-
+            fraud_drift_psi > 0.25
+            and on (job, instance, namespace, model_version) fraud_drift_window_samples >= 200
+            and on (job, instance, namespace, model_version)
+            (time() - fraud_drift_last_sample_timestamp_seconds < 300)
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Fraud feature {{ $labels.feature }} PSI exceeds 0.25"
+        - alert: FraudStreamProcessingFailures
+          expr: sum by (namespace) (increase(fraud_stream_messages_total{outcome="failure"}[5m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Stream processing is repeatedly failing
+        - alert: FraudStreamMetricsUnavailable
+          expr: >-
+            max by (job, namespace) (up{job=~"(.*/)?fraud-worker(/.*)?"}) == 0
+          for: 3m
+          labels:
+            severity: warning
+          annotations:
+            summary: No discovered fraud stream worker is responding to Prometheus
+        - alert: FraudShadowCoverageDegraded
+          expr: >-
+            sum by (namespace) (rate(fraud_shadow_attempts_total{outcome=~"error|dropped"}[5m]))
+            / sum by (namespace) (rate(fraud_shadow_attempts_total[5m])) > 0.05
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: More than five percent of shadow comparisons failed or were dropped
