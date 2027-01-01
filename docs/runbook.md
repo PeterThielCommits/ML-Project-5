@@ -72,8 +72,9 @@ Apply the regional overlay after confirming the active cluster context and names
 | Signal | Operator action |
 | --- | --- |
 | Score latency p95 above 50 ms | Inspect Redis response time, CPU throttling, HPA events, and per-pod latency. Scale within the region's capacity and verify fresh scores. |
-| PSI above 0.25 on a populated feature window | Identify affected feature and model version. Audit schema and traffic changes, then assess mature labels before promotion or retraining. |
+| PSI above 0.25 on a recent, populated feature window | Identify affected feature and model version. Audit schema and traffic changes, then assess mature labels before promotion or retraining. |
 | Streaming failures or rising Kafka group lag | Check worker readiness, scorer response codes, broker authentication and quorum, topic partitions, and output and dead-letter acknowledgements. Scale workers within the partition count after saturation evidence. |
+| Worker metrics unavailable | Check worker deployments, restart counts, and Kubernetes service discovery. Confirm Prometheus can reach the metrics port and validate consumer progress in the broker. |
 | Shadow error or drop share above 5% | Confirm shadow readiness and service reachability, then inspect candidate latency and champion queue pressure. Replace or scale the candidate while preserving champion service. |
 
 During a region outage, the upstream risk policy owns review handling or alternate routing. Preserve account affinity and ensure consistent regional feature state before moving ownership. Validate broker replay, identifier deduplication, backup restoration, and HPA behavior in staging before enabling automatic failover.

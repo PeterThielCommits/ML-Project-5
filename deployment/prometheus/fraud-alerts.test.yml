@@ -1,0 +1,51 @@
+rule_files: [fraud-alerts.yml]
+evaluation_interval: 1m
+tests:
+  - name: fresh populated drift triggers and stale windows remain silent
+    interval: 1m
+    input_series:
+      - series: 'fraud_drift_psi{job="fraud-champion",instance="fresh:8000",model_version="v1",feature="amount_log"}'
+        values: '0.4+0x15'
+      - series: 'fraud_drift_window_samples{job="fraud-champion",instance="fresh:8000",model_version="v1"}'
+        values: '250+0x15'
+      - series: 'fraud_drift_last_sample_timestamp_seconds{job="fraud-champion",instance="fresh:8000",model_version="v1"}'
+        values: '0+60x15'
+      - series: 'fraud_drift_psi{job="fraud-champion",instance="idle:8000",model_version="v1",feature="amount_log"}'
+        values: '0.4+0x15'
+      - series: 'fraud_drift_window_samples{job="fraud-champion",instance="idle:8000",model_version="v1"}'
+        values: '250+0x15'
+      - series: 'fraud_drift_last_sample_timestamp_seconds{job="fraud-champion",instance="idle:8000",model_version="v1"}'
+        values: '0+0x15'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: FraudFeatureDrift
+        exp_alerts:
+          - exp_labels:
+              job: fraud-champion
+              instance: fresh:8000
+              model_version: v1
+              feature: amount_log
+              severity: warning
+            exp_annotations:
+              summary: Fraud feature amount_log PSI exceeds 0.25
+  - name: detect a scrape outage on the regional worker group
+    interval: 1m
+    input_series:
+      - series: 'up{job="fraud-kz/fraud-worker",instance="worker-a:9100",namespace="fraud-kz"}'
+        values: '0+0x5'
+      - series: 'up{job="fraud-kz/fraud-worker",instance="worker-b:9100",namespace="fraud-kz"}'
+        values: '0+0x5'
+      - series: 'up{job="fraud-eu/fraud-worker",instance="worker-a:9100",namespace="fraud-eu"}'
+        values: '0+0x5'
+      - series: 'up{job="fraud-eu/fraud-worker",instance="worker-b:9100",namespace="fraud-eu"}'
+        values: '1+0x5'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: FraudStreamMetricsUnavailable
+        exp_alerts:
+          - exp_labels:
+              job: fraud-kz/fraud-worker
+              namespace: fraud-kz
+              severity: warning
+            exp_annotations:
+              summary: No discovered fraud stream worker is responding to Prometheus
