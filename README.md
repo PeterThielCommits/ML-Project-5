@@ -1,6 +1,6 @@
 # Global Real-Time Fraud Detection
 
-A regional payment-risk scoring system for **ML Project 5**. It combines point-in-time account features, Kafka ingestion, an online champion, an independent shadow candidate, and Prometheus monitoring. Kubernetes manifests supply CPU-based autoscaling for both scoring services and a Kazakhstan deployment overlay.
+A regional payment-risk scoring system for **ML Project 5**. It combines point-in-time account features, Kafka ingestion, an online champion, an independent shadow candidate, and Prometheus monitoring. Kubernetes manifests supply CPU-based autoscaling for both scoring services and deployment overlays for Kazakhstan, Europe, Asia-Pacific, and North America.
 
 ```mermaid
 flowchart LR

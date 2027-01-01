@@ -3,6 +3,8 @@ kind: PodMonitor
 metadata:
   name: fraud-api
 spec:
+  namespaceSelector:
+    matchNames: [fraud-kz, fraud-eu, fraud-apac, fraud-na]
   selector:
     matchExpressions:
       - key: app.kubernetes.io/name
@@ -18,6 +20,8 @@ kind: PodMonitor
 metadata:
   name: fraud-worker
 spec:
+  namespaceSelector:
+    matchNames: [fraud-kz, fraud-eu, fraud-apac, fraud-na]
   selector:
     matchLabels:
       app.kubernetes.io/name: fraud-worker
