@@ -16,6 +16,8 @@ FEATURE_NAMES = (
 
 Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")]
 Region = Literal["kz", "eu", "apac", "na"]
+Action = Literal["allow", "review"]
+Reason = Literal["model", "late_event", "stale_event", "state_capacity"]
 
 
 class Transaction(BaseModel):
@@ -50,3 +52,15 @@ class Features(BaseModel):
             self.amount_sum_1h_log,
             float(self.account_new),
         )
+
+
+class Decision(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+    transaction_id: Identifier
+    region: Region
+    score: float | None = Field(ge=0, le=1)
+    action: Action
+    reason: Reason
+    model_version: str | None
+    duplicate: bool = False
