@@ -32,11 +32,11 @@ docker compose up -d --no-build
 
 ## Region deployment
 
-The `deployment/kubernetes/kz` overlay defines a Kazakhstan namespace, independently deployable champion and shadow services, and a two-replica Kafka consumer group. Both scoring deployments scale from CPU utilization using the Kubernetes Metrics API. The worker is sized against the regional topic partition count and consumer lag. When a GitOps controller manages the deployments, configure it to ignore HPA-owned replica counts.
+The `deployment/kubernetes/{kz,eu,apac,na}` overlays configure Kazakhstan, Europe, Asia-Pacific, and North America. Each supplies a regional namespace, independently deployable champion and shadow services, and a two-replica Kafka consumer group. Both scoring deployments scale from CPU utilization using the Kubernetes Metrics API. The worker is sized against the regional topic partition count and consumer lag. When a GitOps controller manages the deployments, configure it to ignore HPA-owned replica counts.
 
 Before rollout, provision the regional Kafka topics with a shared partition count, replication and retention appropriate for the region, consumer-group permissions, and a retry horizon shorter than the configured feature deduplication retention. Use account IDs as transaction topic keys. Deduplicate the decision stream by its UTF-8 `region:account_id:transaction_id` key when consuming after a replay. Redis preserves the first committed recommendation for 24 hours of processing time. Treat any replay beyond that horizon as reconciliation and protect previously applied payment actions at the downstream consumer. Keep each account's processing and Redis state in its home region. Manage Kafka lag independently through the cloud broker or a Kafka exporter. Provision regional Redis with TLS, suitable persistence and memory headroom, and a no-eviction policy. Size retention and service limits from staged load measurements.
 
-Build the runtime image and package reviewed model directories into separate release images. The runtime image also serves the worker. Pin approved image digests in the overlay `images` entries and copy the overlay for each additional region with a unique namespace, `FRAUD_REGION`, topic set, and consumer group. Use a staging cluster with access to the same managed service classes. Use synthetic artifacts for development and staging validation. Live acceptance requires authorized, representative evaluation data and payment risk sign-off.
+Build the runtime image and package reviewed model directories into separate release images. The runtime image also serves the worker. Pin approved image digests in each active overlay’s `images` entries. The regional namespaces, `FRAUD_REGION` settings, topics, and consumer groups are distinct. Use a staging cluster with access to the same managed service classes. Use synthetic artifacts for development and staging validation. Live acceptance requires authorized, representative evaluation data and payment risk sign-off.
 
 ```sh
 docker build --target serving -t fraud-detection-serving:local .
@@ -44,8 +44,9 @@ docker build -f deployment/Dockerfile.models --build-arg MODEL_DIR=champion \
   -t fraud-detection-champion:release artifacts
 docker build -f deployment/Dockerfile.models --build-arg MODEL_DIR=candidate \
   -t fraud-detection-shadow:release artifacts
-kubectl kustomize deployment/kubernetes/kz
-kubectl kustomize deployment/kubernetes/monitoring
+for overlay in kz eu apac na monitoring; do
+  kubectl kustomize "deployment/kubernetes/$overlay"
+done
 ```
 
 Provision these Kubernetes Secret keys via the regional secrets manager before rollout.
@@ -59,7 +60,7 @@ Provision these Kubernetes Secret keys via the regional secrets manager before r
 
 The broker connection defaults to `SASL_SSL` in the deployment. For private PKI, mount the trusted CA and provide its path through `FRAUD_KAFKA_SSL_CA_LOCATION`. Configure Redis TLS through its `rediss://` URL and the runtime's trust store. Use the platform's workload network controls to restrict champion and worker egress to their regional dependencies. Approve scoring clients with the `fraud-detection.io/scoring-client=true` namespace label and monitoring clients with `fraud-detection.io/monitoring=true`. Restrict label management to trusted namespace administrators. Expose the champion through the platform's authenticated private gateway where needed. Keep the shadow service accessible to the champion and to authorized metrics scrapers. Service-to-service TLS can be provided by the platform's workload network.
 
-Apply the regional overlay after confirming the active cluster context and namespace. Wait for readiness and inspect replica requests against HPA status before offering traffic. The monitoring overlay expects Prometheus Operator with `PodMonitor` and `PrometheusRule` discovery for `fraud-kz`. Configure the platform's Alertmanager routes to the on-call rotation. Local Prometheus runs the same rule expressions.
+Apply the regional overlay after confirming the active cluster context and namespace. Wait for readiness and inspect replica requests against HPA status before offering traffic. The monitoring overlay expects Prometheus Operator with `PodMonitor` and `PrometheusRule` discovery in `fraud-monitoring`. The PodMonitors select the four regional namespaces present on that cluster. Configure the platform's Alertmanager routes to the on-call rotation. Local Prometheus runs the same rule expressions.
 
 ## Shadow rollout and rollback
 

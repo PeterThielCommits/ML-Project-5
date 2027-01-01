@@ -16,6 +16,17 @@ jobs:
   quality:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      FRAUD_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+    services:
+      redis:
+        image: redis:7.4.7-alpine
+        ports: [6379:6379]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -36,7 +47,7 @@ jobs:
       - name: Check runtime and training dependencies against OSV
         run: |
           uv export --locked --no-dev --group research --no-emit-project --output-file "${RUNNER_TEMP}/fraud-requirements.txt"
-          uv run --no-sync pip-audit --vulnerability-service osv --disable-pip --no-deps -r "${RUNNER_TEMP}/fraud-requirements.txt"
+          uv run --no-sync pip-audit --vulnerability-service osv --disable-pip --require-hashes -r "${RUNNER_TEMP}/fraud-requirements.txt"
 
   deployment:
     runs-on: ubuntu-24.04
@@ -49,12 +60,14 @@ jobs:
           persist-credentials: false
       - name: Render the regional overlays
         run: |
-          kubectl kustomize deployment/kubernetes/kz > "${RUNNER_TEMP}/fraud-kz.yaml"
-          kubectl kustomize deployment/kubernetes/monitoring > "${RUNNER_TEMP}/fraud-monitoring.yaml"
+          for overlay in kz eu apac na monitoring; do
+            kubectl kustomize "deployment/kubernetes/${overlay}" > "${RUNNER_TEMP}/fraud-${overlay}.yaml"
+          done
       - name: Verify Compose and the local alert rules
         run: |
           docker compose config --quiet
           docker compose run --rm --no-deps --build --entrypoint /bin/promtool prometheus check rules /etc/prometheus/fraud-alerts.yml
+          docker compose run --rm --no-deps --entrypoint /bin/promtool prometheus test rules /etc/prometheus/fraud-alerts.test.yml
       - name: Start the complete stack
         run: docker compose up -d --build
       - name: Verify scoring, stream and shadow end to end
