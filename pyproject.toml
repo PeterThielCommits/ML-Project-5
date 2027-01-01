@@ -42,3 +42,6 @@ markers = ["integration: needs a dedicated external service"]
 
 [tool.coverage.run]
 source = ["fraud_detection"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["fraud_detection"]

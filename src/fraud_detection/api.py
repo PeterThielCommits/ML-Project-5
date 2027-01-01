@@ -53,14 +53,22 @@ class Settings:
         max_future = int(os.getenv("FRAUD_MAX_FUTURE_SECONDS", "60"))
         if not 0 <= max_age <= 86_400 or not 0 <= max_future <= 300:
             raise ValueError("Event age and clock tolerance are outside supported bounds")
+        api_token = os.getenv("FRAUD_API_TOKEN") or None
+        shadow_token = os.getenv("FRAUD_SHADOW_TOKEN") or None
+        shadow_url = os.getenv("FRAUD_SHADOW_URL") or None
+        if os.getenv("FRAUD_REQUIRE_AUTH") == "1":
+            if role == "champion" and (not api_token or (shadow_url and not shadow_token)):
+                raise ValueError("Scoring and shadow credentials must be configured")
+            if role == "shadow" and not shadow_token:
+                raise ValueError("Shadow credentials must be configured")
         return cls(
             role=cast(Role, role),
             model_dir=Path(os.getenv("FRAUD_MODEL_DIR", f"artifacts/{role}")),
             redis_url=os.getenv("FRAUD_REDIS_URL"),
             region=cast(Region | None, region),
-            api_token=os.getenv("FRAUD_API_TOKEN") or None,
-            shadow_url=os.getenv("FRAUD_SHADOW_URL") or None,
-            shadow_token=os.getenv("FRAUD_SHADOW_TOKEN") or None,
+            api_token=api_token,
+            shadow_url=shadow_url,
+            shadow_token=shadow_token,
             max_event_age_seconds=max_age,
             max_future_seconds=max_future,
         )
@@ -142,8 +150,7 @@ def _predict(model: ModelBundle, features: Features) -> ShadowResult:
     )
 
 
-def _review(transaction: Transaction, reason: Reason, metrics: ServingMetrics) -> Decision:
-    metrics.decisions.labels("review", reason).inc()
+def _review(transaction: Transaction, reason: Reason) -> Decision:
     return Decision(
         transaction_id=transaction.transaction_id,
         region=transaction.region,
@@ -223,37 +230,53 @@ def create_app(
         age = time_ns() // 1_000_000 - transaction.occurred_at_ms
         if age < -1000 * runtime.settings.max_future_seconds:
             raise HTTPException(422, "Transaction event time exceeds clock tolerance")
-        if age > 1000 * runtime.settings.max_event_age_seconds:
-            return _review(transaction, "stale_event", runtime.metrics)
+        stale = age > 1000 * runtime.settings.max_event_age_seconds
         try:
-            observation = runtime.store.observe(transaction)
+            try:
+                observation = runtime.store.begin_scoring(transaction, ingest=not stale)
+            except LateEvent:
+                observation = _review(transaction, "late_event")
+            except StateCapacityExceeded:
+                observation = _review(transaction, "state_capacity")
+            if observation is None:
+                observation = _review(transaction, "stale_event")
+
+            if isinstance(observation, Decision):
+                decision = (
+                    observation
+                    if observation.duplicate
+                    else runtime.store.commit_decision(
+                        transaction,
+                        observation,
+                    )
+                )
+            else:
+                prediction = _predict(runtime.model, observation.features)
+                decision = runtime.store.commit_decision(
+                    transaction,
+                    Decision(
+                        transaction_id=transaction.transaction_id,
+                        region=transaction.region,
+                        score=prediction.score,
+                        action=prediction.action,
+                        reason="model",
+                        model_version=prediction.model_version,
+                    ),
+                )
+                if not decision.duplicate:
+                    runtime.metrics.score.labels(prediction.model_version).observe(prediction.score)
+                    if runtime.drift is not None:
+                        runtime.drift.observe(observation.features)
+                    if runtime.shadow is not None:
+                        runtime.shadow.submit(observation.features, prediction)
         except EventConflict as error:
             raise HTTPException(409, "Conflicting transaction identifier") from error
-        except LateEvent:
-            return _review(transaction, "late_event", runtime.metrics)
-        except StateCapacityExceeded:
-            return _review(transaction, "state_capacity", runtime.metrics)
         except RedisError as error:
             runtime.metrics.failures.labels("feature_store").inc()
             raise HTTPException(503, "Feature store unavailable") from error
 
-        prediction = _predict(runtime.model, observation.features)
-        runtime.metrics.decisions.labels(prediction.action, "model").inc()
-        if not observation.duplicate:
-            runtime.metrics.score.labels(prediction.model_version).observe(prediction.score)
-            if runtime.drift is not None:
-                runtime.drift.observe(observation.features)
-            if runtime.shadow is not None:
-                runtime.shadow.submit(observation.features, prediction)
-        return Decision(
-            transaction_id=transaction.transaction_id,
-            region=transaction.region,
-            score=prediction.score,
-            action=prediction.action,
-            reason="model",
-            model_version=prediction.model_version,
-            duplicate=observation.duplicate,
-        )
+        runtime.metrics.decisions.labels(decision.action, decision.reason).inc()
+        return decision
 
     @application.post("/internal/shadow", include_in_schema=False)
     def score_shadow(payload: ShadowRequest, request: Request) -> ShadowResult:

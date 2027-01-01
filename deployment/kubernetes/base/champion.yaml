@@ -38,6 +38,8 @@ spec:
           env:
             - name: FRAUD_ROLE
               value: champion
+            - name: FRAUD_REQUIRE_AUTH
+              value: "1"
             - name: FRAUD_MODEL_DIR
               value: /artifacts/champion
             - name: FRAUD_REDIS_URL

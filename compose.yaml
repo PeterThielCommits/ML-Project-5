@@ -76,7 +76,7 @@ services:
     build:
       context: .
       target: trainer
-    command: [--output-dir, /artifacts, --events, "12000"]
+    command: [--output-dir, /artifacts/run, --events, "12000"]
     volumes:
       - models:/artifacts
 
@@ -84,7 +84,7 @@ services:
     <<: *runtime
     environment:
       FRAUD_ROLE: shadow
-      FRAUD_MODEL_DIR: /artifacts/candidate
+      FRAUD_MODEL_DIR: /artifacts/run/candidate
       FRAUD_SHADOW_TOKEN: local-shadow-token
     healthcheck: *api-health
     depends_on:
@@ -97,7 +97,7 @@ services:
     <<: *runtime
     environment:
       FRAUD_ROLE: champion
-      FRAUD_MODEL_DIR: /artifacts/champion
+      FRAUD_MODEL_DIR: /artifacts/run/champion
       FRAUD_REDIS_URL: redis://redis:6379/0
       FRAUD_SHADOW_URL: http://shadow:8000/internal/shadow
       FRAUD_API_TOKEN: local-score-token
@@ -133,12 +133,10 @@ services:
     restart: on-failure
 
   prometheus:
-    image: prom/prometheus:v3.9.1
+    image: fraud-detection-prometheus:local
+    build: ./deployment/prometheus
     ports:
       - "127.0.0.1:${FRAUD_LOCAL_PROMETHEUS_PORT:-19090}:9090"
-    volumes:
-      - ./deployment/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - ./deployment/prometheus/fraud-alerts.yml:/etc/prometheus/fraud-alerts.yml:ro
 
 volumes:
   kafka-data:

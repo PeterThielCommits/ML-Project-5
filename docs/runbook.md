@@ -10,7 +10,7 @@ docker compose ps -a
 docker compose exec -T worker python - < deployment/smoke.py
 ```
 
-The smoke check submits authenticated and unauthenticated HTTP requests, retries one scored event, checks the decision and dead-letter topics, and waits for a shadow comparison. The configured training job builds synthetic demonstration artifacts into a shared volume. The local scorer and Prometheus bind to `127.0.0.1` on ports `18080` and `19090`. Redis and Kafka listen on loopback ports `16379` and `19092`. Override individual bindings with `FRAUD_LOCAL_API_PORT`, `FRAUD_LOCAL_PROMETHEUS_PORT`, `FRAUD_LOCAL_REDIS_PORT`, or `FRAUD_LOCAL_KAFKA_PORT` if needed. The tokens in `compose.yaml` are public demonstration credentials. Prometheus reads the two bind-mounted YAML files as its unprivileged container user, so make the files readable by that user if the checkout uses a restrictive umask.
+The smoke check submits authenticated and unauthenticated HTTP requests, retries one scored event, checks the decision and dead-letter topics, and waits for a shadow comparison. The configured training job builds synthetic demonstration artifacts into a shared volume. The local scorer and Prometheus bind to `127.0.0.1` on ports `18080` and `19090`. Redis and Kafka listen on loopback ports `16379` and `19092`. Override individual bindings with `FRAUD_LOCAL_API_PORT`, `FRAUD_LOCAL_PROMETHEUS_PORT`, `FRAUD_LOCAL_REDIS_PORT`, or `FRAUD_LOCAL_KAFKA_PORT` if needed. The tokens in `compose.yaml` are public demonstration credentials.
 
 ```sh
 curl -fsS http://127.0.0.1:18080/readyz
@@ -26,6 +26,7 @@ docker build --target serving --secret id=build_ca,src=/path/to/ca-bundle.pem \
   -t fraud-detection-serving:local .
 docker build --target trainer --secret id=build_ca,src=/path/to/ca-bundle.pem \
   -t fraud-detection-trainer:local .
+docker compose build prometheus
 docker compose up -d --no-build
 ```
 
@@ -33,7 +34,7 @@ docker compose up -d --no-build
 
 The `deployment/kubernetes/kz` overlay defines a Kazakhstan namespace, independently deployable champion and shadow services, and a two-replica Kafka consumer group. Both scoring deployments scale from CPU utilization using the Kubernetes Metrics API. The worker is sized against the regional topic partition count and consumer lag. When a GitOps controller manages the deployments, configure it to ignore HPA-owned replica counts.
 
-Before rollout, provision the regional Kafka topics with a shared partition count, replication and retention appropriate for the region, consumer-group permissions, and a retry horizon shorter than the configured feature deduplication retention. Use account IDs as transaction topic keys. Deduplicate the decision stream by its UTF-8 `region:account_id:transaction_id` key when consuming after a replay. Keep each account's processing and Redis state in its home region. Manage Kafka lag independently through the cloud broker or a Kafka exporter. Provision regional Redis with TLS, suitable persistence and memory headroom, and a no-eviction policy. Size retention and service limits from staged load measurements.
+Before rollout, provision the regional Kafka topics with a shared partition count, replication and retention appropriate for the region, consumer-group permissions, and a retry horizon shorter than the configured feature deduplication retention. Use account IDs as transaction topic keys. Deduplicate the decision stream by its UTF-8 `region:account_id:transaction_id` key when consuming after a replay. Redis preserves the first committed recommendation for 24 hours of processing time. Treat any replay beyond that horizon as reconciliation and protect previously applied payment actions at the downstream consumer. Keep each account's processing and Redis state in its home region. Manage Kafka lag independently through the cloud broker or a Kafka exporter. Provision regional Redis with TLS, suitable persistence and memory headroom, and a no-eviction policy. Size retention and service limits from staged load measurements.
 
 Build the runtime image and package reviewed model directories into separate release images. The runtime image also serves the worker. Pin approved image digests in the overlay `images` entries and copy the overlay for each additional region with a unique namespace, `FRAUD_REGION`, topic set, and consumer group. Use a staging cluster with access to the same managed service classes. Use synthetic artifacts for development and staging validation. Live acceptance requires authorized, representative evaluation data and payment risk sign-off.
 

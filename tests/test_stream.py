@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -33,6 +34,10 @@ DECISION = {
 }
 
 
+def _response(status, payload):
+    return httpx.Response(status, stream=httpx.ByteStream(json.dumps(payload).encode()))
+
+
 def _message(value: bytes, key: bytes = b"acct1"):
     message = Mock()
     message.value.return_value = value
@@ -64,10 +69,10 @@ def _processor(handler):
 
 
 def test_decision_delivery_precedes_commit():
-    processor, order = _processor(lambda request: httpx.Response(200, json=DECISION))
+    processor, order = _processor(lambda request: _response(200, DECISION))
     with processor.client:
         processor.handle(_message(TRANSACTION.model_dump_json().encode()))
-    assert order[0][0:2] == ("out", b"tx1")
+    assert order[0][0:2] == ("out", b"kz:acct1:tx1")
     assert order[1] == "commit"
 
 
@@ -86,17 +91,33 @@ def test_invalid_record_dead_letters_only_source_metadata(key, raw):
     assert order[1] == "commit"
 
 
-@pytest.mark.parametrize("status,body", [(503, {}), (200, {**DECISION, "transaction_id": "wrong"})])
+@pytest.mark.parametrize(
+    "status,body",
+    [
+        (503, {}),
+        (200, {**DECISION, "transaction_id": "wrong"}),
+        (200, {**DECISION, "reason": "late_event", "score": None, "model_version": None}),
+    ],
+)
 def test_scorer_failure_leaves_offset_uncommitted(status, body):
-    processor, order = _processor(lambda request: httpx.Response(status, json=body))
+    processor, order = _processor(lambda request: _response(status, body))
     with processor.client, pytest.raises(RetryableScoringError):
         processor.handle(_message(TRANSACTION.model_dump_json().encode()))
     assert order == []
 
 
 def test_publish_failure_leaves_offset_uncommitted():
-    processor, order = _processor(lambda request: httpx.Response(200, json=DECISION))
+    processor, order = _processor(lambda request: _response(200, DECISION))
     processor.producer.flush.return_value = 1
     with processor.client, pytest.raises(RetryableScoringError):
         processor.handle(_message(TRANSACTION.model_dump_json().encode()))
     assert len(order) == 1
+
+
+def test_oversized_scorer_body_leaves_offset_uncommitted():
+    processor, order = _processor(
+        lambda request: httpx.Response(200, stream=httpx.ByteStream(b"a" * 4097))
+    )
+    with processor.client, pytest.raises(RetryableScoringError):
+        processor.handle(_message(TRANSACTION.model_dump_json().encode()))
+    assert order == []

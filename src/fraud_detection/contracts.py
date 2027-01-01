@@ -1,8 +1,8 @@
 """Version one of the transaction and feature contracts."""
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 FEATURE_SCHEMA_VERSION = 1
 FEATURE_NAMES = (
@@ -62,5 +62,14 @@ class Decision(BaseModel):
     score: float | None = Field(ge=0, le=1)
     action: Action
     reason: Reason
-    model_version: str | None
+    model_version: Annotated[str, Field(pattern=r"^[A-Za-z0-9._-]{1,80}$")] | None
     duplicate: bool = False
+
+    @model_validator(mode="after")
+    def check_outcome(self) -> Self:
+        if self.reason == "model":
+            if self.score is None or self.model_version is None:
+                raise ValueError("Model decisions require a score and model version")
+        elif self.action != "review" or self.score is not None or self.model_version is not None:
+            raise ValueError("Fallback decisions must request review without a model score")
+        return self

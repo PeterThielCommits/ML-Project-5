@@ -16,7 +16,7 @@ from redis import Redis
 from redis.backoff import NoBackoff
 from redis.retry import Retry
 
-from .contracts import FEATURE_SCHEMA_VERSION, Features, Transaction
+from .contracts import FEATURE_SCHEMA_VERSION, Decision, Features, Transaction
 
 FIVE_MINUTES_MS = 300_000
 ONE_HOUR_MS = 3_600_000
@@ -45,6 +45,10 @@ class FeatureObservation:
 
 class FeatureStore(Protocol):
     def observe(self, event: Transaction) -> FeatureObservation: ...
+    def begin_scoring(
+        self, event: Transaction, *, ingest: bool
+    ) -> FeatureObservation | Decision | None: ...
+    def commit_decision(self, event: Transaction, decision: Decision) -> Decision: ...
     def ping(self) -> bool: ...
 
 
@@ -90,9 +94,46 @@ class MemoryFeatureStore:
         self._retention = retention_seconds
         self._accounts: OrderedDict[tuple[str, str], _MemoryAccount] = OrderedDict()
         self._lock = Lock()
+        self._decisions: OrderedDict[tuple[str, str, str], tuple[float, Transaction, Decision]] = (
+            OrderedDict()
+        )
 
     def ping(self) -> bool:
         return True
+
+    def _get_decision(self, event: Transaction, now: float) -> Decision | None:
+        while self._decisions and next(iter(self._decisions.values()))[0] <= now:
+            self._decisions.popitem(last=False)
+        previous = self._decisions.get((event.region, event.account_id, event.transaction_id))
+        if previous is None:
+            return None
+        _, saved_event, decision = previous
+        if saved_event != event:
+            raise EventConflict
+        return decision.model_copy(update={"duplicate": True})
+
+    def begin_scoring(
+        self, event: Transaction, *, ingest: bool
+    ) -> FeatureObservation | Decision | None:
+        with self._lock:
+            decision = self._get_decision(event, monotonic())
+        if decision is not None or not ingest:
+            return decision
+        return self.observe(event)
+
+    def commit_decision(self, event: Transaction, decision: Decision) -> Decision:
+        with self._lock:
+            now = monotonic()
+            saved = self._get_decision(event, now)
+            if saved is not None:
+                return saved
+            account = self._accounts.get((event.region, event.account_id))
+            snapshot = account.snapshots.get(event.transaction_id) if account else None
+            if snapshot is not None and snapshot[0] > now and snapshot[1] != event:
+                raise EventConflict
+            key = event.region, event.account_id, event.transaction_id
+            self._decisions[key] = now + self._retention, event, decision
+            return decision
 
     def observe(self, event: Transaction) -> FeatureObservation:
         account_key = (event.region, event.account_id)
@@ -142,12 +183,21 @@ class MemoryFeatureStore:
 # Expiry work is amortized over accepted events and bounded by the per-account cap.
 # Account keys share a Redis hash tag so the script's operations share a slot.
 _OBSERVE = """
-local history_key, account_key, retry_key = KEYS[1], KEYS[2], KEYS[3]
+local history_key, account_key, retry_key, decision_key = KEYS[1], KEYS[2], KEYS[3], KEYS[4]
 local timestamp = tonumber(ARGV[1])
 local amount = tonumber(ARGV[2])
 local fingerprint = ARGV[3]
 local capacity = tonumber(ARGV[4])
 local retention = tonumber(ARGV[5])
+
+if ARGV[6] ~= 'features' then
+    local decided = redis.call('GET', decision_key)
+    if decided then
+        if string.sub(decided, 1, 64) ~= fingerprint then return {'conflict'} end
+        return {'decided', string.sub(decided, 66)}
+    end
+    if ARGV[6] == 'lookup' then return {'absent'} end
+end
 
 local previous = redis.call('GET', retry_key)
 if previous then
@@ -196,6 +246,21 @@ return {'new', count5, count1, prior}
 """
 
 
+_COMMIT_DECISION = """
+local decision_key, retry_key = KEYS[1], KEYS[2]
+local fingerprint, decision, retention = ARGV[1], ARGV[2], ARGV[3]
+local existing = redis.call('GET', decision_key)
+if existing then
+    if string.sub(existing, 1, 64) ~= fingerprint then return {'conflict'} end
+    return {'decided', string.sub(existing, 66)}
+end
+local snapshot = redis.call('GET', retry_key)
+if snapshot and string.sub(snapshot, 1, 64) ~= fingerprint then return {'conflict'} end
+redis.call('SET', decision_key, fingerprint .. ':' .. decision, 'EX', retention)
+return {'new'}
+"""
+
+
 class RedisFeatureStore:
     """Shared primary-backed ledger with atomic snapshots and account-scoped retries."""
 
@@ -217,8 +282,10 @@ class RedisFeatureStore:
             socket_connect_timeout=timeout_seconds,
             socket_timeout=timeout_seconds,
             retry=Retry(NoBackoff(), 0),
+            decode_responses=False,
         )
         self._script = self._client.register_script(_OBSERVE)
+        self._commit = self._client.register_script(_COMMIT_DECISION)
 
     def close(self) -> None:
         self._client.close()
@@ -226,32 +293,68 @@ class RedisFeatureStore:
     def ping(self) -> bool:
         return bool(self._client.ping())
 
-    def observe(self, event: Transaction) -> FeatureObservation:
+    @staticmethod
+    def _event_keys(event: Transaction) -> tuple[str, str, str, str]:
         slot = f"{{{event.region}:{event.account_id}}}"
         prefix = f"fraud:features:v{FEATURE_SCHEMA_VERSION}:{slot}"
-        keys = (f"{prefix}:history", f"{prefix}:state", f"{prefix}:retry:{event.transaction_id}")
-        fingerprint = sha256(event.model_dump_json().encode()).hexdigest()
+        return (
+            f"{prefix}:history",
+            f"{prefix}:state",
+            f"{prefix}:retry:{event.transaction_id}",
+            f"{prefix}:decision:{event.transaction_id}",
+        )
+
+    @staticmethod
+    def _fingerprint(event: Transaction) -> str:
+        return sha256(event.model_dump_json().encode()).hexdigest()
+
+    def observe(self, event: Transaction) -> FeatureObservation:
+        result = self._observe(event, "features")
+        assert isinstance(result, FeatureObservation)
+        return result
+
+    def begin_scoring(
+        self, event: Transaction, *, ingest: bool
+    ) -> FeatureObservation | Decision | None:
+        return self._observe(event, "ingest" if ingest else "lookup")
+
+    def _observe(self, event: Transaction, mode: str) -> FeatureObservation | Decision | None:
         result = self._script(
-            keys=keys,
+            keys=self._event_keys(event),
             args=(
                 event.occurred_at_ms,
                 event.amount_usd_minor,
-                fingerprint,
+                self._fingerprint(event),
                 self._max_events,
                 self._retention,
+                mode,
             ),
         )
         status = result[0]
-        if isinstance(status, bytes):
-            status = status.decode("ascii")
-        if status == "late":
+        if status == b"late":
             raise LateEvent
-        if status == "conflict":
+        if status == b"conflict":
             raise EventConflict
-        if status == "capacity":
+        if status == b"capacity":
             raise StateCapacityExceeded
+        if status == b"decided":
+            return Decision.model_validate_json(result[1]).model_copy(update={"duplicate": True})
+        if status == b"absent":
+            return None
         _, count_5m, count_1h, prior_amount = result
         return FeatureObservation(
             _derive(event, count_5m, count_1h, prior_amount),
-            duplicate=status == "duplicate",
+            duplicate=status == b"duplicate",
         )
+
+    def commit_decision(self, event: Transaction, decision: Decision) -> Decision:
+        _, _, retry_key, decision_key = self._event_keys(event)
+        result = self._commit(
+            keys=(decision_key, retry_key),
+            args=(self._fingerprint(event), decision.model_dump_json(), self._retention),
+        )
+        if result[0] == b"conflict":
+            raise EventConflict
+        if result[0] == b"decided":
+            return Decision.model_validate_json(result[1]).model_copy(update={"duplicate": True})
+        return decision
